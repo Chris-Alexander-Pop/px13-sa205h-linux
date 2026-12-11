@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+mod barrel;
 mod buttons;
 mod haptics;
 mod identity;

@@ -168,6 +168,9 @@ impl Client {
             "single" => "Single",
             "double" => "Double",
             "long" => "Long",
+            "barrel-single" => "BarrelSingle",
+            "barrel-double" => "BarrelDouble",
+            "barrel-long" => "BarrelLong",
             other => return Err(format!("unknown button gesture {other}")),
         };
         let buttons = Proxy::new(&self.connection, BUS_NAME, path, BUTTONS_IFACE)
@@ -351,10 +354,27 @@ async fn read_buttons(connection: &Connection, path: &str) -> Option<ButtonActio
     let single = buttons.get_property::<String>("Single").await.ok()?;
     let double = buttons.get_property::<String>("Double").await.ok()?;
     let long = buttons.get_property::<String>("Long").await.ok()?;
+    // Absent on a daemon from before the side button: the top button
+    // still loads, and the new rows show empty.
+    let barrel_single = buttons
+        .get_property::<String>("BarrelSingle")
+        .await
+        .unwrap_or_default();
+    let barrel_double = buttons
+        .get_property::<String>("BarrelDouble")
+        .await
+        .unwrap_or_default();
+    let barrel_long = buttons
+        .get_property::<String>("BarrelLong")
+        .await
+        .unwrap_or_default();
     Some(ButtonActions {
         single,
         double,
         long,
+        barrel_single,
+        barrel_double,
+        barrel_long,
     })
 }
 

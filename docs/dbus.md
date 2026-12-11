@@ -204,6 +204,9 @@ one on any pen changes it for all of them.
 | `Single` | `s` r/w | shell command run on a single press of the top button; empty (the default) does nothing |
 | `Double` | `s` r/w | command for a double press; a fresh install ships this as `rnote`, and an empty value silences the gesture |
 | `Long` | `s` r/w | command for a long press; empty does nothing |
+| `BarrelSingle` | `s` r/w | command for a single press of the side button. It fires after a short gap so a second press can still become a double; empty does nothing |
+| `BarrelDouble` | `s` r/w | command for a double press of the side button; empty does nothing |
+| `BarrelLong` | `s` r/w | command for a long press of the side button (held about half a second). The release does not also fire a single; empty does nothing |
 
 The command runs as `sh -c <command>` from the daemon's session, detached, and its exit
 status is not reported back. `ButtonEvent` (§5) fires whether or not a command is set —

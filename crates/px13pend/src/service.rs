@@ -31,6 +31,7 @@ use px13pen_core::haptics::{
 };
 use px13pen_core::seamless;
 
+use crate::barrel;
 use crate::identity;
 use crate::ink;
 use crate::settings::{self, HapticsSettings};
@@ -163,6 +164,8 @@ async fn serve_async(system: bool, adapter: String) -> Result<(), String> {
         haptics: Arc::new(Mutex::new(settings::load())),
         buttons: Arc::new(Mutex::new(settings::load_buttons())),
         ink: Mutex::new(ink::Arming::default()),
+        barrel: Mutex::new(barrel::Classifier::default()),
+        pen_barrel_down: AtomicBool::new(false),
         hover: Mutex::new(ink::HoverOut::default()),
         hover_serial: Mutex::new(identity::HoverSerial::default()),
         status: Arc::new(Mutex::new(settings::load_status())),
@@ -218,6 +221,7 @@ async fn serve_async(system: bool, adapter: String) -> Result<(), String> {
         if let Err(error) = state.drain_announcements(&daemon).await {
             eprintln!("pairing listener: {error}");
         }
+        state.barrel_tick();
         if let Some(telemetry) = telemetry.as_mut()
             && let Err(error) = state.apply_reports(telemetry.drain()).await
         {
@@ -325,6 +329,11 @@ struct State {
     /// While-inking arming state, driven by the digitizer drain
     /// (crates/px13pend/src/ink.rs).
     ink: Mutex<ink::Arming>,
+    /// Side-button timing, driven by the same report 7 frames
+    /// (crates/px13pend/src/barrel.rs).
+    barrel: Mutex<barrel::Classifier>,
+    /// Last barrel level, so a press while the wheel is up toggles once.
+    pen_barrel_down: AtomicBool,
     /// The digitizer's report 7 fed through the hover-out edge, for
     /// the opt-in hover tick (docs/haptics.md).
     hover: Mutex<ink::HoverOut>,
@@ -617,6 +626,7 @@ impl State {
             if locked(&self.hover).on_frame(&frame) {
                 self.hover_tick();
             }
+            self.note_barrel(&frame);
             locked(&self.hover_serial).on_frame(&frame);
             if pen_in_range(&frame) {
                 self.arm_scan().await;
@@ -1378,18 +1388,74 @@ impl State {
     /// udev rule hides the pen's keyboard from libinput), so this is
     /// the only thing a gesture does.
     fn run_action(&self, gesture: Gesture) {
-        let commands = locked(&self.buttons);
-        let command = match gesture {
-            Gesture::Single => &commands.single,
-            Gesture::Double => &commands.double,
-            Gesture::Long => &commands.long,
+        let command = {
+            let commands = locked(&self.buttons);
+            match gesture {
+                Gesture::Single => commands.single.clone(),
+                Gesture::Double => commands.double.clone(),
+                Gesture::Long => commands.long.clone(),
+            }
         };
+        self.spawn_command(&command);
+    }
+
+    /// One digitizer frame's barrel bit. While a pen wheel is up, the
+    /// next press runs the single-press command at once — that command
+    /// is the toggle. That same press is consumed, so when the wheel
+    /// goes away with the button still down the release does not open
+    /// it again.
+    fn note_barrel(&self, frame: &[u8]) {
+        let Some(down) = barrel::switch_down(frame) else {
+            return;
+        };
+        let was = self.pen_barrel_down.swap(down, Ordering::Relaxed);
+        if barrel::wheel_open() {
+            if down && !was {
+                locked(&self.barrel).consume_hold();
+                self.run_barrel(barrel::Gesture::Single);
+            } else if !down {
+                let _ = locked(&self.barrel).on_frame(frame, Instant::now());
+            }
+            return;
+        }
+        if let Some(gesture) = locked(&self.barrel).on_frame(frame, Instant::now()) {
+            self.run_barrel(gesture);
+        }
+    }
+
+    /// Expire a pending single when the pen has gone quiet. While the
+    /// wheel is up the closing press is already accounted for, and a
+    /// tick must not wipe that.
+    fn barrel_tick(&self) {
+        if barrel::wheel_open() {
+            return;
+        }
+        if let Some(gesture) = locked(&self.barrel).tick(Instant::now()) {
+            self.run_barrel(gesture);
+        }
+    }
+
+    fn run_barrel(&self, gesture: barrel::Gesture) {
+        let command = {
+            let commands = locked(&self.buttons);
+            match gesture {
+                barrel::Gesture::Single => commands.barrel_single.clone(),
+                barrel::Gesture::Double => commands.barrel_double.clone(),
+                barrel::Gesture::Long => commands.barrel_long.clone(),
+            }
+        };
+        self.spawn_command(&command);
+    }
+
+    /// Run a configured action: a shell command the user stored
+    /// (docs/dbus.md §8). Detached: the command's exit status goes
+    /// nowhere but the journal, together with what it printed on
+    /// stderr, so a command that cannot run ("rnote: not found") is
+    /// visible there.
+    fn spawn_command(&self, command: &str) {
         if command.is_empty() {
             return;
         }
-        // Detached: the command's exit status goes nowhere but the
-        // journal, together with what it printed on stderr, so a
-        // command that cannot run ("rnote: not found") is visible there.
         let spawn = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(command)
@@ -1399,7 +1465,7 @@ impl State {
             .spawn();
         match spawn {
             Ok(mut child) => {
-                let command = command.clone();
+                let command = command.to_string();
                 std::thread::spawn(move || match child.wait() {
                     Ok(status) if !status.success() => {
                         eprintln!("shortcut action `{command}` exited with {status}");
@@ -2122,6 +2188,41 @@ impl Buttons1 {
     #[zbus(property)]
     fn set_long(&self, value: &str) -> fdo::Result<()> {
         self.apply(|settings| settings.long = value.to_string())
+    }
+
+    /// The command run on a single press of the side button. It fires
+    /// after a short gap, so a second press can still become a double.
+    #[zbus(property)]
+    fn barrel_single(&self) -> String {
+        locked(&self.settings).barrel_single.clone()
+    }
+
+    #[zbus(property)]
+    fn set_barrel_single(&self, value: &str) -> fdo::Result<()> {
+        self.apply(|settings| settings.barrel_single = value.to_string())
+    }
+
+    /// The command run on a double press of the side button.
+    #[zbus(property)]
+    fn barrel_double(&self) -> String {
+        locked(&self.settings).barrel_double.clone()
+    }
+
+    #[zbus(property)]
+    fn set_barrel_double(&self, value: &str) -> fdo::Result<()> {
+        self.apply(|settings| settings.barrel_double = value.to_string())
+    }
+
+    /// The command run on a long press of the side button (held about
+    /// half a second). The release does not also fire a single.
+    #[zbus(property)]
+    fn barrel_long(&self) -> String {
+        locked(&self.settings).barrel_long.clone()
+    }
+
+    #[zbus(property)]
+    fn set_barrel_long(&self, value: &str) -> fdo::Result<()> {
+        self.apply(|settings| settings.barrel_long = value.to_string())
     }
 }
 

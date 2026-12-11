@@ -28,11 +28,12 @@ use crate::runtime::{self, BusHandle, Command, UiEvent};
 const POLL: Duration = Duration::from_millis(120);
 
 /// The whole window state the poll needs, one card per visible pen.
-/// A pen with the shortcut button gets a second group under its card.
+/// A pen with the shortcut button gets the top-button group and the
+/// side-button group under its card.
 struct PenCard {
     pen: Pen,
     group: adw::PreferencesGroup,
-    button_group: Option<adw::PreferencesGroup>,
+    button_groups: Vec<adw::PreferencesGroup>,
     button_rows: Vec<ButtonRow>,
     haptics_switch: Option<adw::SwitchRow>,
     intensity_row: Option<adw::ActionRow>,
@@ -214,53 +215,52 @@ impl PenCard {
         );
         group.add(&status_switch);
 
-        // The shortcut button lives in its own group under the card:
-        // it edits commands, not the haptics policy above it. A pen the
+        // The buttons live in their own groups under the card: they
+        // edit commands, not the haptics policy above them. A pen the
         // daemon exports no `Buttons1` for never sees fields that could
         // not be saved.
-        let (button_group, button_rows) = match pen.buttons.as_ref() {
+        let (button_groups, button_rows) = match pen.buttons.as_ref() {
             Some(actions) => {
-                let group = adw::PreferencesGroup::builder()
-                    .title("Shortcut button")
-                    .description(BUTTON_NOTE)
-                    .build();
-                let mut rows = Vec::new();
-                for (gesture, title, current) in [
-                    ("single", "Single press", &actions.single),
-                    ("double", "Double press", &actions.double),
-                    ("long", "Long press", &actions.long),
-                ] {
-                    let row = adw::EntryRow::builder().title(title).text(current).build();
-                    // The row's apply signal — the save — only fires
-                    // through the apply button or Enter while this is
-                    // on; the button also shows the user that typing
-                    // has an action waiting.
-                    row.set_show_apply_button(true);
-                    let bus = bus.clone();
-                    let path = pen.path.clone();
-                    row.connect_apply(move |row| {
-                        bus.send(Command::SetButtonAction {
-                            path: path.clone(),
-                            gesture,
-                            command: row.text().to_string(),
-                        });
-                    });
-                    group.add(&row);
-                    rows.push(ButtonRow {
-                        gesture,
-                        row,
-                        last: RefCell::new(current.clone()),
-                    });
-                }
-                (Some(group), rows)
+                let (top, top_rows) = command_group(
+                    "Shortcut button",
+                    BUTTON_NOTE,
+                    &[
+                        ("single", "Single press", actions.single.as_str()),
+                        ("double", "Double press", actions.double.as_str()),
+                        ("long", "Long press", actions.long.as_str()),
+                    ],
+                    bus,
+                    &pen.path,
+                );
+                let (side, side_rows) = command_group(
+                    "Side button",
+                    SIDE_NOTE,
+                    &[
+                        (
+                            "barrel-single",
+                            "Single press",
+                            actions.barrel_single.as_str(),
+                        ),
+                        (
+                            "barrel-double",
+                            "Double press",
+                            actions.barrel_double.as_str(),
+                        ),
+                        ("barrel-long", "Long press", actions.barrel_long.as_str()),
+                    ],
+                    bus,
+                    &pen.path,
+                );
+                let rows = top_rows.into_iter().chain(side_rows).collect();
+                (vec![top, side], rows)
             }
-            None => (None, Vec::new()),
+            None => (Vec::new(), Vec::new()),
         };
 
         PenCard {
             pen,
             group,
-            button_group,
+            button_groups,
             button_rows,
             haptics_switch,
             intensity_row,
@@ -322,7 +322,11 @@ impl PenCard {
                 let current = match button.gesture {
                     "single" => &actions.single,
                     "double" => &actions.double,
-                    _ => &actions.long,
+                    "long" => &actions.long,
+                    "barrel-single" => &actions.barrel_single,
+                    "barrel-double" => &actions.barrel_double,
+                    "barrel-long" => &actions.barrel_long,
+                    _ => continue,
                 };
                 // Only overwrite text nobody has touched: what is shown
                 // must equal what we last applied. Anything else is the
@@ -449,7 +453,7 @@ pub fn build(app: &adw::Application, system: bool) -> adw::ApplicationWindow {
                             let mut cards = cards.borrow_mut();
                             for card in cards.values() {
                                 page.remove(&card.group);
-                                if let Some(group) = &card.button_group {
+                                for group in &card.button_groups {
                                     page.remove(group);
                                 }
                             }
@@ -467,7 +471,7 @@ pub fn build(app: &adw::Application, system: bool) -> adw::ApplicationWindow {
                         WatchEvent::Removed { path, .. } => {
                             if let Some(card) = cards.borrow_mut().remove(&path) {
                                 page.remove(&card.group);
-                                if let Some(group) = &card.button_group {
+                                for group in &card.button_groups {
                                     page.remove(group);
                                 }
                             }
@@ -530,7 +534,7 @@ fn add_pen(
 ) {
     let card = PenCard::new(pen, bus, syncing);
     page.add(&card.group);
-    if let Some(group) = &card.button_group {
+    for group in &card.button_groups {
         page.add(group);
     }
     cards.insert(card.pen.path.clone(), card);
@@ -664,6 +668,54 @@ const BUTTON_NOTE: &str = "A command runs when the pen's top button fires the ge
                            leave one empty to do nothing. Press Enter to save. These \
                            commands are the only thing the button does: the pen's own \
                            Win+F18/19/20 keys are kept away from the desktop.";
+
+/// The side barrel switch, timed by the daemon while the pen is near
+/// the screen. A single waits so a double can still win.
+const SIDE_NOTE: &str = "A command runs when the side button fires the gesture, \
+                         while the pen is near the screen. A single press waits \
+                         briefly so a second press can become a double; holding \
+                         for half a second is a long press. Leave one empty to \
+                         do nothing. Press Enter to save.";
+
+/// One group of command entries. The apply button is the save: it
+/// shows that typing has an action waiting, and Enter fires it too.
+fn command_group(
+    title: &str,
+    description: &str,
+    specs: &[(&'static str, &str, &str)],
+    bus: &BusHandle,
+    path: &str,
+) -> (adw::PreferencesGroup, Vec<ButtonRow>) {
+    let group = adw::PreferencesGroup::builder()
+        .title(title)
+        .description(description)
+        .build();
+    let mut rows = Vec::new();
+    for (gesture, label, current) in specs {
+        let row = adw::EntryRow::builder()
+            .title(*label)
+            .text(*current)
+            .build();
+        row.set_show_apply_button(true);
+        let bus = bus.clone();
+        let path = path.to_string();
+        let gesture = *gesture;
+        row.connect_apply(move |row| {
+            bus.send(Command::SetButtonAction {
+                path: path.clone(),
+                gesture,
+                command: row.text().to_string(),
+            });
+        });
+        group.add(&row);
+        rows.push(ButtonRow {
+            gesture,
+            row,
+            last: RefCell::new((*current).to_string()),
+        });
+    }
+    (group, rows)
+}
 
 /// The card's one-line state under the pen name, in the words a pen
 /// owner uses: no Bluetooth address (nothing to do with it, and it

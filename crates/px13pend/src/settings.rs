@@ -91,18 +91,22 @@ pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("haptics.conf"))
 }
 
-/// The shortcut button policy: one shell command per top-button
-/// gesture, `""` meaning do nothing. These are the button's only
-/// effect: the pen's own Win+F18/19/20 press is kept from the
-/// compositor by the shipped udev rule (docs/dbus.md §7). One gesture
-/// arrives bound out of the box: a double press opens RNote — a pen
-/// deserves a note app the moment it pairs, and any of the three can
-/// be rebound or cleared from the settings window.
+/// The shortcut button policy: one shell command per gesture, `""`
+/// meaning do nothing. The top button's own Win+F18/19/20 press is
+/// kept from the compositor by the shipped udev rule (docs/dbus.md
+/// §8). One top gesture arrives bound out of the box: a double press
+/// opens RNote — a pen deserves a note app the moment it pairs, and
+/// any of the six can be rebound or cleared from the settings window.
+/// The side button is timed by the daemon from the digitizer's barrel
+/// bit (barrel.rs); its three commands start empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ButtonSettings {
     pub single: String,
     pub double: String,
     pub long: String,
+    pub barrel_single: String,
+    pub barrel_double: String,
+    pub barrel_long: String,
 }
 
 impl Default for ButtonSettings {
@@ -111,6 +115,9 @@ impl Default for ButtonSettings {
             single: String::new(),
             double: "rnote".to_string(),
             long: String::new(),
+            barrel_single: String::new(),
+            barrel_double: String::new(),
+            barrel_long: String::new(),
         }
     }
 }
@@ -173,10 +180,19 @@ pub fn buttons_to_text(settings: &ButtonSettings) -> String {
         "# px13pen shortcut button actions — written by px13pend; see docs/settings.md.\n\
          # One shell command per gesture; empty means do nothing.\n\
          # The pen's own Win+F18/19/20 keys never reach the desktop.\n\
+         # barrel_* is the side button, timed while the pen is in range.\n\
          single={}\n\
          double={}\n\
-         long={}\n",
-        settings.single, settings.double, settings.long,
+         long={}\n\
+         barrel_single={}\n\
+         barrel_double={}\n\
+         barrel_long={}\n",
+        settings.single,
+        settings.double,
+        settings.long,
+        settings.barrel_single,
+        settings.barrel_double,
+        settings.barrel_long,
     )
 }
 
@@ -198,6 +214,9 @@ pub fn parse_buttons(text: &str) -> ButtonSettings {
             "single" => settings.single = value.to_string(),
             "double" => settings.double = value.to_string(),
             "long" => settings.long = value.to_string(),
+            "barrel_single" => settings.barrel_single = value.to_string(),
+            "barrel_double" => settings.barrel_double = value.to_string(),
+            "barrel_long" => settings.barrel_long = value.to_string(),
             _ => {}
         }
     }
@@ -467,6 +486,9 @@ mod tests {
             single: "notify-send hi".to_string(),
             double: "sh -c 'a=1; echo $a'".to_string(),
             long: String::new(),
+            barrel_single: "quickdraw --open".to_string(),
+            barrel_double: String::new(),
+            barrel_long: "true".to_string(),
         };
         assert_eq!(parse_buttons(&buttons_to_text(&settings)), settings);
     }
@@ -483,6 +505,11 @@ mod tests {
         let settings = ButtonSettings::default();
         assert_eq!(settings.double, "rnote");
         assert!(settings.single.is_empty() && settings.long.is_empty());
+        assert!(
+            settings.barrel_single.is_empty()
+                && settings.barrel_double.is_empty()
+                && settings.barrel_long.is_empty()
+        );
         // The file outranks the default in both directions: naming the
         // key with an empty value is how a user silences the gesture.
         assert!(parse_buttons("double=\n").double.is_empty());

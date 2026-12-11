@@ -101,6 +101,13 @@ pub struct ButtonActions {
     pub single: String,
     pub double: String,
     pub long: String,
+    /// Side barrel button. Empty on a daemon that has no such property.
+    #[serde(default)]
+    pub barrel_single: String,
+    #[serde(default)]
+    pub barrel_double: String,
+    #[serde(default)]
+    pub barrel_long: String,
 }
 
 /// The capability dict projected to typed fields. A key absent from the

@@ -21,7 +21,9 @@ cd "$(dirname "$0")"
 
 # The tree lands under /usr/local: writable on every distro in the install
 # guide, including the ostree-immutables (they map /usr/local into /var).
-cp -a usr/. /usr/
+# Do not preserve ownership. The tarball is extracted as the installing
+# user, and cp -a would chown the existing /usr directory to that user.
+cp -a --no-preserve=ownership usr/. /usr/
 
 # udev reads /etc unconditionally, /usr/lib only where /usr is writable —
 # so the rule goes into /etc as well. uaccess applied twice is the same

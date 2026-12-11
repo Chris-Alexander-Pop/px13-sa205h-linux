@@ -52,6 +52,12 @@ says what the entries share: these commands are all the button does,
 because the pen's own Win+F18/19/20 key press is kept away from the
 desktop (docs/decisions.md, 2026-10-22).
 
+The same card has a **Side button** group for the barrel switch. The
+pen does not classify that button; `px13pend` times it from the
+digitizer's report 7 while the pen is near the screen. A single press
+waits briefly so a second press can become a double, and a long press
+is holding for about half a second. All three start empty.
+
 Pairing needs no button: `px13pend` listens from the start and pairs a new
 pen as soon as it comes near the screen. `Search for pens` runs
 `StartPairing()`, which also retries pens whose pairing failed; pairing
@@ -97,6 +103,9 @@ empty meaning do nothing.
 single=notify-send "pen button"
 double=
 long=
+barrel_single=
+barrel_double=
+barrel_long=
 ```
 
 Same rules: `Buttons1` writes it, the daemon re-reads it at startup,
