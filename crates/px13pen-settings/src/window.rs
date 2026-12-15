@@ -358,8 +358,10 @@ impl PenCard {
     }
 }
 
-/// Whether the pairing listener is running, and the buttons that show
-/// it — the header has one, the empty state has the other.
+/// Whether pen search is on, and the buttons that show it — the header
+/// has one, the empty state has the other. The flag comes from the
+/// daemon. A click sends start or stop and waits for that answer, so
+/// the label cannot get ahead of the real state.
 struct Pairing {
     active: bool,
     buttons: Vec<gtk::Button>,
@@ -414,27 +416,29 @@ pub fn build(app: &adw::Application, system: bool) -> adw::ApplicationWindow {
     actions.add_action(&about_action);
     window.insert_action_group("win", Some(&actions));
 
+    // The daemon starts with search on. The follow corrects this if it
+    // is actually off; guessing "off" is what made the next click stop
+    // a search that was already running.
     let pairing = Rc::new(RefCell::new(Pairing {
-        active: false,
+        active: true,
         buttons: vec![search_button, empty_button],
     }));
     for button in pairing.borrow().buttons.clone() {
         let bus = bus.clone();
         let pairing = Rc::clone(&pairing);
         button.connect_clicked(move |_| {
-            let mut pairing = pairing.borrow_mut();
-            pairing.active = !pairing.active;
-            bus.send(if pairing.active {
-                Command::StartPairing
-            } else {
+            let active = pairing.borrow().active;
+            bus.send(if active {
                 Command::StopPairing
+            } else {
+                Command::StartPairing
             });
         });
     }
 
     let cards: Rc<RefCell<BTreeMap<String, PenCard>>> = Rc::new(RefCell::new(BTreeMap::new()));
     let syncing = Rc::new(Cell::new(false));
-    let shown_pairing = Cell::new(false);
+    let shown_pairing = Cell::new(true);
 
     gtk::glib::timeout_add_local(POLL, {
         let bus = bus;
@@ -480,10 +484,10 @@ pub fn build(app: &adw::Application, system: bool) -> adw::ApplicationWindow {
                             refresh_pen(&page, &mut cards.borrow_mut(), pen, &bus, &syncing)
                         }
                         WatchEvent::Pairing { kind, detail } => {
-                            if kind == "bonded" || kind == "failed" {
-                                pairing.borrow_mut().active = false;
-                            }
                             toast(&toasts, &pairing_message(&kind, &detail), 5);
+                        }
+                        WatchEvent::Search { active } => {
+                            pairing.borrow_mut().active = active;
                         }
                         // A gesture changes nothing this window shows:
                         // its configured action runs in the daemon.
@@ -562,7 +566,7 @@ fn refresh_pen(
 
 fn pair_button() -> gtk::Button {
     gtk::Button::builder()
-        .label("Search for pens")
+        .label("Stop searching")
         .css_classes(["suggested-action"])
         .build()
 }

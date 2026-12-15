@@ -35,6 +35,13 @@ pub fn event_lines(event: &WatchEvent) -> Vec<String> {
             "failed" => format!("pairing failed: {detail}"),
             _ => format!("pairing {kind}: {detail}"),
         }],
+        WatchEvent::Search { active } => {
+            vec![if *active {
+                "pen search on".to_string()
+            } else {
+                "pen search off".to_string()
+            }]
+        }
     }
 }
 
@@ -130,6 +137,14 @@ mod tests {
         assert_eq!(
             event_lines(&event("failed", "XX:XX:XX:XX:XX:XX: timed out")),
             ["pairing failed: XX:XX:XX:XX:XX:XX: timed out"]
+        );
+        assert_eq!(
+            event_lines(&WatchEvent::Search { active: true }),
+            ["pen search on"]
+        );
+        assert_eq!(
+            event_lines(&WatchEvent::Search { active: false }),
+            ["pen search off"]
         );
     }
 

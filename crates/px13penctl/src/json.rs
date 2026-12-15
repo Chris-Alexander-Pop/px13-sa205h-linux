@@ -30,6 +30,9 @@ pub enum Event {
     PenButton { path: String, gesture: String },
     #[serde(rename = "pairing")]
     Pairing { kind: String, detail: String },
+    /// Pen search on or off. Stopping search does not stop haptics.
+    #[serde(rename = "search")]
+    Search { active: bool },
 }
 
 /// The `status --json` document: one object, one line. `None` — print

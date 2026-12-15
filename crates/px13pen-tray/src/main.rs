@@ -59,7 +59,7 @@ fn main() -> ExitCode {
             WatchEvent::Removed { path, .. } => pens.retain(|pen| pen.path != path),
             // The daemon owns pairing notifications, and a button
             // press is not something an icon reacts to.
-            WatchEvent::Button { .. } | WatchEvent::Pairing { .. } => {}
+            WatchEvent::Button { .. } | WatchEvent::Pairing { .. } | WatchEvent::Search { .. } => {}
         }
         if pens.iter().any(|pen| pen.present) {
             if armed {

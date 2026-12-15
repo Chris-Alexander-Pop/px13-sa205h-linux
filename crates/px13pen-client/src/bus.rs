@@ -4,7 +4,7 @@
 //! snapshot before subscription, missing interfaces as absence — are
 //! written exactly once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 
 use futures_util::TryStreamExt;
@@ -55,6 +55,12 @@ pub enum WatchEvent {
     Pairing {
         kind: String,
         detail: String,
+    },
+    /// Pen search turned on or off (`Daemon1.PairingActive`). Stopping
+    /// search does not close the digitizer, so haptics keep working.
+    /// A follow emits the current value once, right after the snapshot.
+    Search {
+        active: bool,
     },
 }
 
@@ -109,6 +115,9 @@ impl Client {
         sink(WatchEvent::Snapshot {
             pens: visible(pens, all),
         });
+        if let Some(active) = read_search(&self.connection).await {
+            sink(WatchEvent::Search { active });
+        }
         while let Some(message) = stream
             .try_next()
             .await
@@ -431,6 +440,18 @@ async fn translate(connection: &Connection, message: &Message, all: bool) -> Opt
                 return None;
             }
             let path = header.path()?.as_str();
+            if path == DAEMON_PATH {
+                let (interface, changed, _invalidated): (
+                    String,
+                    HashMap<String, OwnedVariant>,
+                    Vec<String>,
+                ) = message.body().deserialize().ok()?;
+                if interface != DAEMON_IFACE {
+                    return None;
+                }
+                let active = changed.get("PairingActive")?.downcast_ref::<bool>().ok()?;
+                return Some(WatchEvent::Search { active });
+            }
             if !path.starts_with(PEN_ROOT) {
                 return None;
             }
@@ -439,6 +460,16 @@ async fn translate(connection: &Connection, message: &Message, all: bool) -> Opt
         }
         _ => None,
     }
+}
+
+/// `Daemon1.PairingActive`: whether pen search is on. `None` when the
+/// daemon is too old to answer or the bus read fails; the caller then
+/// simply does not invent a value.
+async fn read_search(connection: &Connection) -> Option<bool> {
+    let daemon = Proxy::new(connection, BUS_NAME, DAEMON_PATH, DAEMON_IFACE)
+        .await
+        .ok()?;
+    daemon.get_property("PairingActive").await.ok()
 }
 
 fn visible(pens: Vec<Pen>, all: bool) -> Vec<Pen> {

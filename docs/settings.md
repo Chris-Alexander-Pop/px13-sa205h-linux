@@ -59,10 +59,13 @@ waits briefly so a second press can become a double, and a long press
 is holding for about half a second. All three start empty.
 
 Pairing needs no button: `px13pend` listens from the start and pairs a new
-pen as soon as it comes near the screen. `Search for pens` runs
-`StartPairing()`, which also retries pens whose pairing failed; pairing
-progress arrives as `PairingEvent` toasts (announced → bonded, or failed
-with the daemon's reason). Pressing it again runs `StopPairing()`.
+pen as soon as it comes near the screen. The button reads `PairingActive`.
+While search is on it says `Stop searching` and that press runs
+`StopPairing()`, which only stops the search. Haptics and the side button
+keep working. `Search for pens` runs `StartPairing()`, which also retries
+pens whose pairing failed. A failed or finished pairing does not change
+the button; pairing progress arrives as `PairingEvent` toasts (announced →
+bonded, or failed with the daemon's reason).
 
 When `px13pend` goes away the window stays open and says so: it is easier
 to restart a daemon than to recover a dead settings window.

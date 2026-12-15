@@ -105,6 +105,7 @@ change:
 | `{"type":"pen.removed","path":"…","address":"…"}` | the pen object is gone; `address` is rebuilt from `path` and empty when the path carried none |
 | `{"type":"pen.button","path":"…","gesture":"…"}` | the top shortcut button fired; `gesture` is one of the pen's `shortcut_gestures` (`single` / `double` / `long`, docs/dbus.md §5). The pen is present by definition, so `path` is enough to find it. |
 | `{"type":"pairing","kind":"…","detail":"…"}` | pairing progress, `kind` one of `announced` / `bonded` / `failed` (docs/dbus.md §4) |
+| `{"type":"search","active":true}` | pen search turned on or off. A follow also emits the current state, after the snapshot. Stopping search does not stop haptics |
 
 `pen.added` and `pen.changed` carry the complete pen every time:
 apply, never diff. Without `--all`, `pen.added` and `pen.changed` about

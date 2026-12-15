@@ -67,6 +67,7 @@ fn view(event: &WatchEvent) -> Event {
             kind: kind.clone(),
             detail: detail.clone(),
         },
+        WatchEvent::Search { active } => Event::Search { active: *active },
     }
 }
 
@@ -113,6 +114,7 @@ mod tests {
                 kind: "searching".to_string(),
                 detail: String::new(),
             },
+            WatchEvent::Search { active: false },
         ];
         let expected = [
             "snapshot",
@@ -121,6 +123,7 @@ mod tests {
             "pen.changed",
             "pen.button",
             "pairing",
+            "search",
         ];
         for (event, tag) in events.iter().zip(expected) {
             let line = json::event_line(&view(event));
