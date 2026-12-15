@@ -240,5 +240,4 @@ mod tests {
         );
         assert_eq!(barrel.tick(t0 + Duration::from_millis(1200)), None);
     }
-
 }
