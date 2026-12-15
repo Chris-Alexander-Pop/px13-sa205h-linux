@@ -48,7 +48,7 @@ removed when BlueZ forgets it — announcing a not-yet-paired pen does **not** c
 |---|---|---|
 | `ApiVersion` | `u` | major version of this interface, `1` |
 | `Version` | `s` | `px13pend` package version |
-| `PairingActive` | `b` | the touch-to-pair listener is running |
+| `PairingActive` | `b` | pen search is on. The digitizer stays open either way, so haptics and the side button keep working |
 | `SupportedDigitizers` | `a(qqs)` | vendor, product, name — what `px13pend` can listen on |
 
 ### Methods
@@ -56,16 +56,18 @@ removed when BlueZ forgets it — announcing a not-yet-paired pen does **not** c
 | Method | In | Out | Meaning |
 |---|---|---|---|
 | `ListPens()` | — | `ao` | object paths of the known pens |
-| `StartPairing()` | — | `b` | turn the touch-to-pair listener back on (it starts on its own) and retry every pen; `b` is whether the state changed. Idempotent. |
-| `StopPairing()` | — | `b` | stop it; `b` is whether the state changed. Idempotent. |
+| `StartPairing()` | — | `b` | turn pen search back on (it starts on) and retry every pen. Opens the digitizer only if startup could not. `b` is whether search was off. Idempotent. |
+| `StopPairing()` | — | `b` | turn pen search off: ignore pairing announcements and stop the LE scan. Does not close the digitizer. `b` is whether search was on. Idempotent. |
 
 Pairing is the flow of docs/protocol/seamless-pairing.md: the host registers its address with
 the digitizer, the digitizer announces a pen that came into range (hovering or touching), the
 host sends a pairing key, and the pen advertises; the host pairs that advertiser with passkey
 entry (passkey 0, §3 there) through the daemon's own agent and trusts it. When a supported
 digitizer is present the listener runs from the moment `px13pend` starts, so
-bringing a new pen near the screen is all it takes. `StopPairing()` turns it off;
-`StartPairing()` turns it back on and retries every pen at once.
+bringing a new pen near the screen is all it takes. `StopPairing()` stops answering
+pairing announcements and stops the LE scan. The digitizer read that arms haptics
+and times the side button keeps running. `StartPairing()` turns search back on and
+retries every pen at once.
 
 A pen that already holds a link is left alone. A pen that is paired but not connected gets a
 plain reconnect; only a stale key (the other OS of a dual boot re-paired the pen) leads to a

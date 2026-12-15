@@ -3,9 +3,11 @@
 //! docs/dbus.md — one `Daemon` object, one object per known pen, and
 //! the capability dict that keeps pen models out of every frontend.
 //!
-//! One `block_on` drives everything. A 100 ms tick drains the pairing
-//! listener (the digitizer's hidraw node opened non-blocking, so
-//! `StopPairing` never waits on a read), and every fifth tick re-reads
+//! One `block_on` drives everything. A 100 ms tick drains the digitizer
+//! (its hidraw node, opened non-blocking for the whole time the daemon
+//! runs). That read arms haptics and times the side button. `StopPairing`
+//! only stops acting on pairing announcements; it does not close the
+//! node. Every fifth tick re-reads
 //! BlueZ with `GetManagedObjects` to create and remove pen objects and
 //! to refresh the `Pen1` properties. BlueZ is polled rather than
 //! subscribed to: one call shape presence.rs already proved out, half
@@ -161,6 +163,7 @@ async fn serve_async(system: bool, adapter: String) -> Result<(), String> {
         agent,
         scan_until: Mutex::new(None),
         register_due: AtomicBool::new(false),
+        searching: AtomicBool::new(listening),
         haptics: Arc::new(Mutex::new(settings::load())),
         buttons: Arc::new(Mutex::new(settings::load_buttons())),
         ink: Mutex::new(ink::Arming::default()),
@@ -180,7 +183,6 @@ async fn serve_async(system: bool, adapter: String) -> Result<(), String> {
             DAEMON_PATH,
             Daemon {
                 state: Arc::clone(&state),
-                pairing_active: listening,
             },
         )
         .await
@@ -275,6 +277,28 @@ fn pen_in_range(frame: &[u8]) -> bool {
     frame.len() >= 2 && frame[0] == 0x07 && frame[1] & 0x01 != 0
 }
 
+/// What to do about pairing after a frame has already driven haptics
+/// and the side button. Search off leaves those running and does
+/// nothing here: `StopPairing` must not close the digitizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PairingAction {
+    Ignore,
+    /// Pen is in range: keep the LE scan up so an announcement can be answered.
+    Scan,
+    /// Not a range report: it may be a pairing announcement.
+    Announce,
+}
+
+fn pairing_action(searching: bool, in_range: bool) -> PairingAction {
+    if !searching {
+        PairingAction::Ignore
+    } else if in_range {
+        PairingAction::Scan
+    } else {
+        PairingAction::Announce
+    }
+}
+
 /// Open the digitizer's hidraw node non-blocking, ready for the
 /// service loop to drain `0x6E` announcements from.
 fn open_listener() -> Result<HidDevice, String> {
@@ -320,6 +344,10 @@ struct State {
     scan_until: Mutex<Option<Instant>>,
     /// Set when the host must be registered with the digitizer again.
     register_due: AtomicBool,
+    /// Pen search. Off skips pairing announcements and the LE scan.
+    /// The digitizer read itself stays up, so haptics and the side
+    /// button keep working (docs/dbus.md §4).
+    searching: AtomicBool,
     /// The one haptics policy every pen shares, loaded from the user's
     /// config file at startup (docs/dbus.md §7).
     haptics: Arc<Mutex<HapticsSettings>>,
@@ -628,14 +656,15 @@ impl State {
             }
             self.note_barrel(&frame);
             locked(&self.hover_serial).on_frame(&frame);
-            if pen_in_range(&frame) {
-                self.arm_scan().await;
-                continue;
+            match pairing_action(self.searching.load(Ordering::SeqCst), pen_in_range(&frame)) {
+                PairingAction::Ignore => {}
+                PairingAction::Scan => self.arm_scan().await,
+                PairingAction::Announce => {
+                    if let Some(note) = seamless::parse_pairing_report(&frame) {
+                        self.on_announcement(daemon, &note).await?;
+                    }
+                }
             }
-            let Some(note) = seamless::parse_pairing_report(&frame) else {
-                continue;
-            };
-            self.on_announcement(daemon, &note).await?;
         }
         Ok(())
     }
@@ -711,7 +740,12 @@ impl State {
 
     /// Start (or extend) the LE scan while a pen is in range and none is
     /// connected, so it already runs when the pen answers the key report.
+    /// A search that was stopped while this was awaiting cancels the scan
+    /// it just started.
     async fn arm_scan(&self) {
+        if !self.searching.load(Ordering::SeqCst) {
+            return;
+        }
         let fresh = {
             let mut until = locked(&self.scan_until);
             let fresh = until.is_none();
@@ -726,6 +760,11 @@ impl State {
             if let Err(error) = crate::pairing::start_scan(&self.bluez, &self.adapter).await {
                 eprintln!("pen scan: {error}");
                 *locked(&self.scan_until) = None;
+                return;
+            }
+            if !self.searching.load(Ordering::SeqCst) {
+                *locked(&self.scan_until) = None;
+                crate::pairing::stop_scan(&self.bluez, &self.adapter).await;
             }
         }
     }
@@ -767,6 +806,9 @@ impl State {
         daemon: &InterfaceRef<Daemon>,
         note: &seamless::PairingNotification,
     ) -> Result<(), String> {
+        if !self.searching.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let Some(agent) = self.agent.clone() else {
             return Ok(());
         };
@@ -818,6 +860,9 @@ impl State {
         };
         eprintln!("pen announced: {address} (flags 0x{:02X})", note.flags);
         emit_pairing(daemon, "announced", &address).await?;
+        if !self.searching.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let Some(device) = self.take_listener() else {
             return Ok(());
         };
@@ -1708,7 +1753,6 @@ fn device_hints() -> HashMap<&'static str, Variant<'static>> {
 /// signals that announce both.
 pub struct Daemon {
     state: Arc<State>,
-    pairing_active: bool,
 }
 
 #[zbus::interface(name = "io.github.gonzalezerik.Px13Pen.Daemon1")]
@@ -1725,10 +1769,10 @@ impl Daemon {
         env!("CARGO_PKG_VERSION").to_string()
     }
 
-    /// Whether the touch-to-pair listener is running.
+    /// Whether pen search is on. The digitizer stays open either way.
     #[zbus(property)]
     fn pairing_active(&self) -> bool {
-        self.pairing_active
+        self.state.searching.load(Ordering::SeqCst)
     }
 
     /// What px13pend can listen on: vendor, product, name.
@@ -1749,24 +1793,31 @@ impl Daemon {
         Ok(paths)
     }
 
-    /// Turn the touch-to-pair listener back on after `StopPairing()` (it
-    /// starts on its own when a supported digitizer is present) and retry
-    /// every pen at once. Returns whether the state changed; idempotent.
+    /// Turn pen search back on after `StopPairing()` (it starts on its
+    /// own when a supported digitizer is present) and retry every pen
+    /// at once. The digitizer is opened here only if startup could not
+    /// open it. Returns whether the state changed; idempotent.
     async fn start_pairing(
         &mut self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<bool> {
-        if locked(&self.state.listener).is_some() {
+        if self.state.searching.swap(true, Ordering::SeqCst) {
             return Ok(false);
         }
-        let device = open_listener().map_err(fdo::Error::Failed)?;
-        *locked(&self.state.listener) = Some(device);
+        if locked(&self.state.listener).is_none() {
+            match open_listener() {
+                Ok(device) => *locked(&self.state.listener) = Some(device),
+                Err(error) => {
+                    self.state.searching.store(false, Ordering::SeqCst);
+                    return Err(fdo::Error::Failed(error));
+                }
+            }
+        }
         // A fresh search retries every pen at once, failed ones included.
         locked(&self.state.attempts).clear();
         // The digitizer node is not thread-safe, so the service loop does
         // the registration on its next tick.
         self.state.register_due.store(true, Ordering::SeqCst);
-        self.pairing_active = true;
         self.pairing_active_changed(&emitter)
             .await
             .map_err(|error| {
@@ -1775,16 +1826,18 @@ impl Daemon {
         Ok(true)
     }
 
-    /// Stop listening; closes the digitizer node. Returns whether the
-    /// state changed; idempotent.
+    /// Turn pen search off: ignore pairing announcements and stop the
+    /// LE scan. The digitizer stays open, so haptics and the side button
+    /// keep working. Returns whether the state changed; idempotent.
     async fn stop_pairing(
         &mut self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<bool> {
-        if locked(&self.state.listener).take().is_none() {
+        if !self.state.searching.swap(false, Ordering::SeqCst) {
             return Ok(false);
         }
-        self.pairing_active = false;
+        *locked(&self.state.scan_until) = None;
+        crate::pairing::stop_scan(&self.state.bluez, &self.state.adapter).await;
         self.pairing_active_changed(&emitter)
             .await
             .map_err(|error| {
@@ -2286,6 +2339,26 @@ impl Notifications1 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stopping_search_leaves_the_frame_to_haptics() {
+        assert_eq!(
+            super::pairing_action(false, true),
+            super::PairingAction::Ignore
+        );
+        assert_eq!(
+            super::pairing_action(false, false),
+            super::PairingAction::Ignore
+        );
+        assert_eq!(
+            super::pairing_action(true, true),
+            super::PairingAction::Scan
+        );
+        assert_eq!(
+            super::pairing_action(true, false),
+            super::PairingAction::Announce
+        );
+    }
 
     #[test]
     fn a_pen_in_its_back_off_stays_quiet_then_speaks_once() {
